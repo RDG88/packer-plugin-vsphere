@@ -351,6 +351,12 @@ func (vm *VirtualMachineDriver) CdromDevices() (object.VirtualDeviceList, error)
 
 // Clone creates a new virtual machine by cloning an existing one.
 func (vm *VirtualMachineDriver) Clone(ctx context.Context, config *CloneConfig) (VirtualMachine, error) {
+	// Read source VM's resource allocation settings before cloning to preserve them
+	sourceVMInfo, err := vm.Info("config.memoryAllocation", "config.cpuAllocation", "config.memoryReservationLockedToMax")
+	if err != nil {
+		return nil, fmt.Errorf("error reading source VM configuration: %s", err)
+	}
+
 	folder, err := vm.driver.FindFolder(config.Folder)
 	if err != nil {
 		return nil, fmt.Errorf("error finding folder: %s", err)
@@ -497,6 +503,64 @@ func (vm *VirtualMachineDriver) Clone(ctx context.Context, config *CloneConfig) 
 	}
 
 	created := vm.driver.NewVM(&vmRef)
+
+	// Preserve resource allocation settings from source VM by applying them after clone
+	if sourceVMInfo.Config.MemoryAllocation != nil || sourceVMInfo.Config.CpuAllocation != nil {
+		var confSpec types.VirtualMachineConfigSpec
+		
+		// Preserve memory allocation settings
+		if sourceVMInfo.Config.MemoryAllocation != nil {
+			memoryAllocation := &types.ResourceAllocationInfo{}
+			if sourceVMInfo.Config.MemoryAllocation.Reservation != nil && *sourceVMInfo.Config.MemoryAllocation.Reservation > 0 {
+				memoryAllocation.Reservation = sourceVMInfo.Config.MemoryAllocation.Reservation
+			}
+			if sourceVMInfo.Config.MemoryAllocation.Limit != nil {
+				memoryAllocation.Limit = sourceVMInfo.Config.MemoryAllocation.Limit
+			}
+			if sourceVMInfo.Config.MemoryAllocation.Shares != nil {
+				memoryAllocation.Shares = sourceVMInfo.Config.MemoryAllocation.Shares
+			}
+			if sourceVMInfo.Config.MemoryAllocation.ExpandableReservation != nil {
+				memoryAllocation.ExpandableReservation = sourceVMInfo.Config.MemoryAllocation.ExpandableReservation
+			}
+			confSpec.MemoryAllocation = memoryAllocation
+		}
+
+		// Preserve CPU allocation settings
+		if sourceVMInfo.Config.CpuAllocation != nil {
+			cpuAllocation := &types.ResourceAllocationInfo{}
+			if sourceVMInfo.Config.CpuAllocation.Reservation != nil && *sourceVMInfo.Config.CpuAllocation.Reservation > 0 {
+				cpuAllocation.Reservation = sourceVMInfo.Config.CpuAllocation.Reservation
+			}
+			if sourceVMInfo.Config.CpuAllocation.Limit != nil {
+				cpuAllocation.Limit = sourceVMInfo.Config.CpuAllocation.Limit
+			}
+			if sourceVMInfo.Config.CpuAllocation.Shares != nil {
+				cpuAllocation.Shares = sourceVMInfo.Config.CpuAllocation.Shares
+			}
+			if sourceVMInfo.Config.CpuAllocation.ExpandableReservation != nil {
+				cpuAllocation.ExpandableReservation = sourceVMInfo.Config.CpuAllocation.ExpandableReservation
+			}
+			confSpec.CpuAllocation = cpuAllocation
+		}
+
+		// Preserve memory reservation locked setting
+		if sourceVMInfo.Config.MemoryReservationLockedToMax != nil {
+			confSpec.MemoryReservationLockedToMax = sourceVMInfo.Config.MemoryReservationLockedToMax
+		}
+
+		// Apply the preserved resource allocation to the cloned VM
+		task, err := created.(*VirtualMachineDriver).vm.Reconfigure(vm.driver.ctx, confSpec)
+		if err != nil {
+			log.Printf("[WARNING] Error preserving resource allocation settings: %s", err)
+		} else {
+			_, err = task.WaitForResult(vm.driver.ctx, nil)
+			if err != nil {
+				log.Printf("[WARNING] Error waiting for resource allocation preservation: %s", err)
+			}
+		}
+	}
+
 	return created, nil
 }
 
